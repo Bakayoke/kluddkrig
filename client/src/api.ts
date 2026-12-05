@@ -1,3 +1,4 @@
+import { installWakeReconnect } from './wakeReconnect'
 import { captureSessionToken, withSessionToken } from './sessionToken'
 import { io, type Socket } from 'socket.io-client'
 import type { Lang, PublicRoom, ReactionEvent, Session } from './types'
@@ -33,6 +34,7 @@ export function getSocket() {
       reconnectionDelayMax: 8_000,
       timeout: 25_000,
     })
+    installWakeReconnect(socket, () => ensureSessionBound())
   }
 
   if (!connectionListenersAttached) {
