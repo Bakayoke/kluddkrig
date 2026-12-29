@@ -102,6 +102,46 @@ function playingPlayers(room: Room) {
   return room.players.filter((p) => p.playing)
 }
 
+/** Players a phase should wait for: playing, not left, and online (or within grace). */
+function activePlayers(room: Room) {
+  return playingPlayers(room).filter((p) => !p.left && isEffectivelyConnected(room.code, p.id))
+}
+
+/** Forget players who left on purpose. They stay listed until the round is over. */
+function dropLeavers(room: Room) {
+  room.players = room.players.filter((p) => !p.left)
+}
+
+/** Hand the host role to someone present when the host is gone. */
+function ensureHost(room: Room) {
+  const present = (p: Player) => !p.left && isEffectivelyConnected(room.code, p.id)
+  const host = room.players.find((p) => p.id === room.hostId)
+  if (host && present(host)) return
+  const next = room.players.find((p) => p.playing && present(p)) ?? room.players.find(present)
+  if (!next) return
+  room.hostId = next.id
+  room.hostPlays = next.playing
+}
+
+function startDisconnectGrace(code: string, playerId: string) {
+  cancelDisconnectTimer(code, playerId)
+  const key = playerKey(code, playerId)
+  disconnectTimers.set(
+    key,
+    setTimeout(() => {
+      disconnectTimers.delete(key)
+      const room = getRoom(code)
+      if (!room || hasLiveBinding(code, playerId)) return
+      const player = room.players.find((p) => p.id === playerId)
+      if (player) player.connected = false
+      ensureHost(room)
+      settlePhase(room)
+      touch(room)
+      onRoomDirty?.(code)
+    }, DISCONNECT_GRACE_MS),
+  )
+}
+
 function sanitizeImage(dataUrl: string) {
   const raw = String(dataUrl ?? '')
   if (!raw.startsWith('data:image/')) return null
@@ -153,6 +193,15 @@ export function releaseSocket(socketId: string): string | null {
     const player = room.players.find((p) => p.id === prev.playerId)
     if (player && !hasLiveBinding(prev.code, prev.playerId)) {
       player.connected = false
+      player.left = true
+      if (room.status === 'lobby') dropLeavers(room)
+      if (room.players.length === 0) {
+        rooms.delete(room.code)
+        touch()
+        return prev.code
+      }
+      ensureHost(room)
+      settlePhase(room)
       touch(room)
       onRoomDirty?.(prev.code)
     }
@@ -203,6 +252,13 @@ export function joinRoom(code: string, name: string, socketId: string) {
   const room = getRoom(code)
   if (!room) return { error: 'Rummet finns inte', code: 'NOT_FOUND' as const }
   if (room.status !== 'lobby') return { error: 'Spelet har redan startat', code: 'STARTED' as const }
+  if (room.players.length >= MAX_PLAYERS) {
+    // Give the seat of someone who has been offline past the grace period to the newcomer.
+    const gone = room.players.findIndex(
+      (p) => p.id !== room.hostId && !isEffectivelyConnected(room.code, p.id),
+    )
+    if (gone >= 0) room.players.splice(gone, 1)
+  }
   if (room.players.length >= MAX_PLAYERS) return { error: 'Rummet är fullt', code: 'FULL' as const }
 
   releaseSocket(socketId)
@@ -244,7 +300,9 @@ export function reconnectSocket(code: string, playerId: string, socketId: string
     }
   }
   player.connected = true
+  delete player.left
   socketToPlayer.set(socketId, { code: room.code, playerId })
+  ensureHost(room)
   touch(room)
   return room
 }
@@ -265,21 +323,7 @@ export function disconnectSocket(socketId: string) {
   }
 
   // Still show as online during grace — phones often blip for a few seconds.
-  cancelDisconnectTimer(room.code, binding.playerId)
-  const key = playerKey(room.code, binding.playerId)
-  disconnectTimers.set(
-    key,
-    setTimeout(() => {
-      disconnectTimers.delete(key)
-      const r = getRoom(binding.code)
-      if (!r) return
-      if (hasLiveBinding(binding.code, binding.playerId)) return
-      const p = r.players.find((x) => x.id === binding.playerId)
-      if (p) p.connected = false
-      touch(r)
-      onRoomDirty?.(binding.code)
-    }, DISCONNECT_GRACE_MS),
-  )
+  startDisconnectGrace(room.code, binding.playerId)
   touch(room)
   return room
 }
@@ -362,15 +406,22 @@ function derange(ids: string[]): Record<string, string> {
   return map
 }
 
-function beginDraw(room: Room) {
-  room.roundIndex += 1
-  const playing = playingPlayers(room)
-  if (playing.length < MIN_PLAYERS) {
-    room.status = 'lobby'
-    room.round = null
-    room.phaseEndsAt = 0
+/** Too few players left: show results if a round was finished, otherwise back to the lobby. */
+function endEarly(room: Room) {
+  if (room.status === 'reveal' || room.roundIndex > 1) {
+    showResults(room)
     return
   }
+  resetToLobby(room)
+}
+
+function beginDraw(room: Room) {
+  if (activePlayers(room).length < MIN_PLAYERS) {
+    endEarly(room)
+    return
+  }
+  dropLeavers(room)
+  room.roundIndex += 1
   const isFinale = room.roundIndex >= room.maxRounds
   const scoreMult = isFinale ? 2 : 1
   const history = room.round?.usedPromptHistory ?? []
@@ -398,8 +449,61 @@ function beginDraw(room: Room) {
 function tryFinishDraw(room: Room) {
   const round = room.round
   if (!round) return
-  const need = playingPlayers(room)
-  if (need.every((p) => round.drawings[p.id])) beginSabotage(room)
+  const drawn = Object.keys(round.drawings).length
+  const pending = activePlayers(room).filter((p) => !round.drawings[p.id]).length
+  if (drawn + pending < MIN_PLAYERS) endEarly(room)
+  else if (pending === 0) beginSabotage(room)
+}
+
+/**
+ * Move on if nobody we still wait for is missing. Runs after every submission and
+ * whenever a player leaves or times out. An empty room is left as it is.
+ */
+function settlePhase(room: Room) {
+  const round = room.round
+  const active = activePlayers(room)
+  if (!round || active.length === 0) return
+  if (room.status === 'draw') tryFinishDraw(room)
+  else if (room.status === 'sabotage') tryFinishSabotage(room)
+  else if (room.status === 'guess') {
+    if (active.every((p) => round.guesses[p.id])) beginVote(room)
+  } else if (room.status === 'vote') {
+    if (active.every((p) => round.votes[p.id])) beginReveal(room)
+  }
+}
+
+/** The host may move on without the missing players once there is enough to play with. */
+function canSkipWaiting(room: Room, viewerId: string) {
+  const round = room.round
+  const host = room.players.find((p) => p.id === viewerId)
+  if (!round || !host || room.hostId !== viewerId) return false
+  const hostDone = (done: unknown) => !host.playing || Boolean(done)
+  switch (room.status) {
+    case 'draw':
+      return hostDone(round.drawings[viewerId]) && Object.keys(round.drawings).length >= MIN_PLAYERS
+    case 'sabotage': {
+      const artistId = round.editOf[viewerId]
+      return (!artistId || Boolean(round.finals[artistId])) && Object.keys(round.finals).length > 0
+    }
+    case 'guess':
+      return hostDone(round.guesses[viewerId]) && Object.keys(round.guesses).length > 0
+    case 'vote':
+      return hostDone(round.votes[viewerId]) && Object.keys(round.votes).length > 0
+    default:
+      return false
+  }
+}
+
+export function skipWaiting(code: string, playerId: string) {
+  const room = getRoom(code)
+  if (!room) return { error: 'Rummet finns inte' }
+  if (room.hostId !== playerId) return { error: 'Bara värden' }
+  if (!canSkipWaiting(room, playerId)) return { error: 'Går inte att hoppa över än' }
+  if (room.status === 'draw') beginSabotage(room)
+  else if (room.status === 'sabotage') beginGuess(room)
+  else if (room.status === 'guess') beginVote(room)
+  else beginReveal(room)
+  return room
 }
 
 function pickRoundMode(playerCount: number): RoundMode {
@@ -414,34 +518,38 @@ function beginSabotage(room: Room) {
   if (!round) return
   const artists = playingPlayers(room).filter((p) => round.drawings[p.id])
   if (artists.length < 2) {
-    advanceAfterReveal(room)
+    endEarly(room)
     return
   }
   const ids = artists.map((p) => p.id)
   round.editOf = derange(ids)
   const editors = shuffle(Object.keys(round.editOf))
-  const mode = pickRoundMode(editors.length)
+  // Someone who already left can't sabotage, so pick saboteurs among those present.
+  const activeIds = new Set(activePlayers(room).map((p) => p.id))
+  const present = editors.filter((id) => activeIds.has(id))
+  const candidates = present.length >= 2 ? present : editors
+  const mode = pickRoundMode(candidates.length)
   round.mode = mode
 
-  const streakEligible = editors.filter((id) => (room.saboteurStreak[id] ?? 0) >= 2)
+  const streakEligible = candidates.filter((id) => (room.saboteurStreak[id] ?? 0) >= 2)
   let saboteurIds: string[] = []
 
   if (mode === 'doubleBluff') {
     saboteurIds = []
   } else if (mode === 'doubleSaboteur') {
-    const count = Math.min(2, editors.length)
+    const count = Math.min(2, candidates.length)
     if (streakEligible.length > 0 && Math.random() < 0.55) {
       saboteurIds = [streakEligible[0]!]
-      const rest = editors.filter((e) => e !== saboteurIds[0])
+      const rest = candidates.filter((e) => e !== saboteurIds[0])
       saboteurIds.push(rest[Math.floor(Math.random() * rest.length)]!)
     } else {
-      saboteurIds = editors.slice(0, count)
+      saboteurIds = candidates.slice(0, count)
     }
   } else {
     if (streakEligible.length > 0 && Math.random() < 0.6) {
       saboteurIds = [streakEligible[Math.floor(Math.random() * streakEligible.length)]!]
     } else {
-      saboteurIds = [editors[Math.floor(Math.random() * editors.length)]!]
+      saboteurIds = [candidates[Math.floor(Math.random() * candidates.length)]!]
     }
   }
 
@@ -483,12 +591,19 @@ function beginSabotage(room: Room) {
 function tryFinishSabotage(room: Room) {
   const round = room.round
   if (!round) return
-  const editors = Object.keys(round.editOf)
-  const done = editors.filter((editorId) => {
-    const artistId = round.editOf[editorId]!
-    return Boolean(round.finals[artistId])
+  const pending = activePlayers(room).filter((p) => {
+    const artistId = round.editOf[p.id]
+    return artistId && !round.finals[artistId]
   })
-  if (done.length >= editors.length) beginGuess(room)
+  if (pending.length === 0) beginGuess(room)
+}
+
+/** A saboteur who never submitted didn't sabotage anything. */
+function dropIdleSaboteurs(round: RoundState) {
+  round.saboteurIds = round.saboteurIds.filter((id) => round.finals[round.editOf[id]!])
+  round.sabotagedArtistIds = round.saboteurIds.map((id) => round.editOf[id]!)
+  if (round.saboteurIds.length === 0) round.mode = 'doubleBluff'
+  else if (round.saboteurIds.length === 1) round.mode = 'normal'
 }
 
 function fillMissingFinals(round: RoundState) {
@@ -512,6 +627,7 @@ type RoundExtra = RoundState & {
 function beginGuess(room: Room) {
   const round = room.round as RoundExtra | null
   if (!round) return
+  dropIdleSaboteurs(round)
   fillMissingFinals(round)
   round.guesses = {}
   const order = Object.keys(round.finals).filter((id) => Boolean(round.finals[id]))
@@ -537,7 +653,11 @@ function beginVote(room: Room) {
 function scoreRound(room: Room) {
   const round = room.round as RoundExtra | null
   if (!round) return
-  const players = playingPlayers(room)
+  // People who left or were skipped shouldn't count towards the majority.
+  const activeIds = new Set(activePlayers(room).map((p) => p.id))
+  const players = playingPlayers(room).filter(
+    (p) => activeIds.has(p.id) || round.guesses[p.id] || round.votes[p.id],
+  )
   const sabotagedSet = new Set(round.sabotagedArtistIds)
   const saboteurSet = new Set(round.saboteurIds)
   const mult = Math.max(1, round.scoreMult || 1)
@@ -766,13 +886,17 @@ function beginReveal(room: Room) {
   touch(room)
 }
 
+function showResults(room: Room) {
+  room.awards = computeAwards(room)
+  room.status = 'results'
+  // Stay on results until host starts again / goes to lobby — don't auto-kick.
+  room.phaseEndsAt = 0
+  touch(room)
+}
+
 function advanceAfterReveal(room: Room) {
   if (room.roundIndex >= room.maxRounds) {
-    room.awards = computeAwards(room)
-    room.status = 'results'
-    // Stay on results until host starts again / goes to lobby — don't auto-kick.
-    room.phaseEndsAt = 0
-    touch(room)
+    showResults(room)
     return
   }
   beginDraw(room)
@@ -785,7 +909,7 @@ export function startGame(code: string, playerId: string) {
   if (room.status !== 'lobby' && room.status !== 'results') {
     return { error: 'Spelet körs redan' }
   }
-  const count = playingPlayers(room).filter((p) => isEffectivelyConnected(room.code, p.id)).length
+  const count = activePlayers(room).length
   if (count < MIN_PLAYERS) {
     return {
       error:
@@ -854,8 +978,7 @@ export function submitGuess(code: string, playerId: string, guess: string) {
   if (!valid) return { error: 'Ogiltig gissning' }
   room.round.guesses[playerId] = artistId
   touch(room)
-  const need = playingPlayers(room)
-  if (need.every((p) => room.round!.guesses[p.id])) beginVote(room)
+  settlePhase(room)
   return room
 }
 
@@ -867,12 +990,11 @@ export function submitVote(code: string, playerId: string, targetId: string) {
   const player = room.players.find((p) => p.id === playerId)
   if (!player?.playing) return { error: 'Du spelar inte' }
   const target = room.players.find((p) => p.id === targetId && p.playing)
-  if (!target) return { error: 'Ogiltig röst' }
+  if (!target || !room.round.editOf[targetId]) return { error: 'Ogiltig röst' }
   if (targetId === playerId) return { error: 'Kan inte rösta på dig själv' }
   room.round.votes[playerId] = targetId
   touch(room)
-  const need = playingPlayers(room)
-  if (need.every((p) => room.round!.votes[p.id])) beginReveal(room)
+  settlePhase(room)
   return room
 }
 
@@ -894,10 +1016,8 @@ export function roomsNeedingTick(): Room[] {
   return out
 }
 
-export function rematch(code: string, playerId: string) {
-  const room = getRoom(code)
-  if (!room) return { error: 'Rummet finns inte' }
-  if (room.hostId !== playerId) return { error: 'Bara värden' }
+function resetToLobby(room: Room) {
+  dropLeavers(room)
   room.status = 'lobby'
   room.roundIndex = 0
   room.phaseEndsAt = 0
@@ -908,6 +1028,13 @@ export function rematch(code: string, playerId: string) {
   room.awards = []
   for (const p of room.players) p.score = 0
   touch(room)
+}
+
+export function rematch(code: string, playerId: string) {
+  const room = getRoom(code)
+  if (!room) return { error: 'Rummet finns inte' }
+  if (room.hostId !== playerId) return { error: 'Bara värden' }
+  resetToLobby(room)
   return room
 }
 
@@ -922,8 +1049,8 @@ export function pruneIdleRooms() {
   }
 }
 
+/** Adds rooms from a snapshot. Boot recovery restores single rooms, so others must survive. */
 export function hydrateRooms(list: Room[]) {
-  rooms.clear()
   for (const room of list) {
     const round = room.round
       ? {
@@ -942,6 +1069,10 @@ export function hydrateRooms(list: Room[]) {
       players: room.players.map((p) => ({ ...p, connected: false })),
       round,
     })
+    // Give everyone time to reconnect before the round moves on without them.
+    for (const p of room.players) {
+      if (!p.left && !hasLiveBinding(room.code, p.id)) startDisconnectGrace(room.code, p.id)
+    }
   }
 }
 
@@ -967,12 +1098,14 @@ function toPublicRound(room: Room, viewerId: string): PublicRound | null {
   const round = room.round as RoundExtra | null
   if (!round) return null
   const reveal = room.status === 'reveal' || room.status === 'results'
-  const playing = playingPlayers(room)
-  const drawingsNeeded = playing.length
+  const active = activePlayers(room)
   const drawingsDone = Object.keys(round.drawings).length
+  const drawingsNeeded = drawingsDone + active.filter((p) => !round.drawings[p.id]).length
   const editors = Object.keys(round.editOf)
-  const editsNeeded = editors.length
   const editsDone = editors.filter((e) => Boolean(round.finals[round.editOf[e]!])).length
+  const editsNeeded =
+    editsDone +
+    active.filter((p) => round.editOf[p.id] && !round.finals[round.editOf[p.id]!]).length
   const youPlaying = Boolean(room.players.find((p) => p.id === viewerId)?.playing)
   const artistForYou = round.editOf[viewerId]
   const youSubmittedEdit = Boolean(artistForYou && round.finals[artistForYou])
@@ -1038,6 +1171,8 @@ function toPublicRound(room: Room, viewerId: string): PublicRound | null {
       youPlaying &&
       round.mode !== 'doubleBluff' &&
       !round.votes[viewerId],
+    canSkip: canSkipWaiting(room, viewerId),
+    voteCandidateIds: room.status === 'vote' ? editors : [],
     yourGuess: round.guesses[viewerId] ?? null,
     yourVote: round.votes[viewerId] ?? null,
     suspectOptions: room.status === 'guess' || reveal ? suspectOptions : [],
@@ -1066,7 +1201,6 @@ function toPublicRound(room: Room, viewerId: string): PublicRound | null {
 
 export function toPublicRoom(room: Room, viewerId: string): PublicRoom {
   const you = room.players.find((p) => p.id === viewerId)
-  const playing = playingPlayers(room)
   const finale = Boolean(room.round?.isFinale)
   return {
     code: room.code,
@@ -1096,7 +1230,7 @@ export function toPublicRoom(room: Room, viewerId: string): PublicRoom {
     highlights: room.status === 'results' ? room.highlights ?? [] : [],
     awards: room.status === 'results' ? room.awards ?? [] : [],
     minPlayers: MIN_PLAYERS,
-    playingCount: playing.length,
+    playingCount: activePlayers(room).length,
     drawSeconds: Math.round((DRAW_MS * (finale ? 0.7 : 1)) / 1000),
     sabotageSeconds: Math.round((SABOTAGE_MS * (finale ? 0.75 : 1)) / 1000),
     yourStreak: room.saboteurStreak[viewerId] ?? 0,

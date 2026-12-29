@@ -26,6 +26,7 @@ import {
   setPersistHook,
   setPublicLobby,
   setRoomDirtyHook,
+  skipWaiting,
   startGame,
   submitDrawing,
   submitGuess,
@@ -315,6 +316,15 @@ io.on('connection', (socket) => {
     const result = startGame(binding.code, binding.playerId)
     if ('error' in result) return ack?.({ ok: false, error: result.error })
     void recordGameStart()
+    ack?.({ ok: true })
+    broadcastRoom(result.code)
+  })
+
+  socket.on('skipWaiting', (_data, ack) => {
+    const binding = getBinding(socket.id)
+    if (!binding) return ack?.({ ok: false, error: 'Inte ansluten' })
+    const result = skipWaiting(binding.code, binding.playerId)
+    if ('error' in result) return ack?.({ ok: false, error: result.error })
     ack?.({ ok: true })
     broadcastRoom(result.code)
   })

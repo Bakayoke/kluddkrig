@@ -27,6 +27,8 @@ export type Player = {
   score: number
   connected: boolean
   playing: boolean
+  /** Left on purpose mid-game; removed when the round is over */
+  left?: boolean
 }
 
 export type Highlight = {
@@ -132,6 +134,9 @@ export type PublicRound = {
   youCanEdit: boolean
   youCanGuess: boolean
   youCanVote: boolean
+  /** Host only: can move on without the missing players */
+  canSkip: boolean
+  voteCandidateIds: string[]
   yourGuess: string | null
   yourVote: string | null
   suspectOptions: SuspectOption[]

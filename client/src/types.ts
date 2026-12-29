@@ -65,6 +65,9 @@ export type PublicRound = {
   youCanEdit: boolean
   youCanGuess: boolean
   youCanVote: boolean
+  /** Missing when the API is older than this client */
+  canSkip?: boolean
+  voteCandidateIds?: string[]
   yourGuess: string | null
   yourVote: string | null
   suspectOptions: SuspectOption[]
