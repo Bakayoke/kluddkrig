@@ -20,6 +20,76 @@
     <meta property="og:image:height" content="630" />
     <meta property="og:image:alt" content="Kluddkrig — ritspel med en hemlig sabotör" />
     <meta name="twitter:card" content="summary_large_image" />
+    <script>
+      // Right after a deploy, an edge server may briefly lack the new JS or CSS file and
+      // answer with this page instead, which leaves the screen blank. Reload a few times.
+      ;(function () {
+        var KEY = 'kluddkrig-load-retries'
+        var DELAYS = [1000, 3000, 6000]
+        var failed = false
+        /* The app strips ?join=CODE from the address, so remember where we started. */
+        var startUrl = location.href
+        function retry() {
+          if (location.href === startUrl) location.reload()
+          else location.replace(startUrl)
+        }
+        function showHelp() {
+          var root = document.getElementById('root')
+          if (!root || root.childNodes.length) return
+          var p = document.createElement('p')
+          p.style.cssText = 'padding:2rem;text-align:center;font:600 1.1rem sans-serif'
+          p.textContent = 'Spelet kunde inte laddas. Ladda om sidan. / Could not load the game. Please reload.'
+          root.appendChild(p)
+        }
+        window.addEventListener(
+          'error',
+          function (e) {
+            var el = e.target
+            var url = el && (el.src || el.href)
+            if (!url || !/^(SCRIPT|LINK)$/.test(el.tagName)) return
+            if (url.indexOf(location.origin + '/assets/') !== 0) return
+            onFailure()
+          },
+          true,
+        )
+        function onFailure() {
+          if (failed) return
+          failed = true
+          var tries = DELAYS.length
+          try {
+            tries = Number(sessionStorage.getItem(KEY)) || 0
+            sessionStorage.setItem(KEY, String(tries + 1))
+          } catch (err) {
+            /* Without storage we can't count, so never risk a reload loop. */
+            tries = DELAYS.length
+          }
+          if (tries < DELAYS.length) setTimeout(retry, DELAYS[tries])
+          else if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', showHelp)
+          else showHelp()
+        }
+        /* A stylesheet answered with HTML raises no error; it just ends up without rules. */
+        function hasEmptyStylesheet() {
+          var links = document.querySelectorAll('link[rel="stylesheet"][href^="/assets/"]')
+          for (var i = 0; i < links.length; i++) {
+            try {
+              if (!links[i].sheet || !links[i].sheet.cssRules.length) return true
+            } catch (err) {
+              /* Unreadable is not the same as empty. */
+            }
+          }
+          return false
+        }
+        window.addEventListener('load', function () {
+          if (hasEmptyStylesheet()) onFailure()
+          if (failed) return
+          try {
+            sessionStorage.removeItem(KEY)
+          } catch (err) {
+            /* ignore */
+          }
+        })
+      })()
+    </script>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
