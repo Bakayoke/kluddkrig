@@ -585,7 +585,9 @@ function RoomView({
               <p className="muted">{ui.drawHint}</p>
               <DoodleCanvas
                 submitLabel={ui.drawDone}
-                onSubmit={(url) => void submitDrawing(url)}
+                sendingLabel={ui.sending}
+                errorLabel={ui.sendFailed}
+                onSubmit={submitDrawing}
               />
             </>
           )}
@@ -632,7 +634,9 @@ function RoomView({
               <DoodleCanvas
                 baseImageUrl={round.yourEditBaseUrl}
                 submitLabel={ui.sabotageDone}
-                onSubmit={(url) => void submitSabotage(url)}
+                sendingLabel={ui.sending}
+                errorLabel={ui.sendFailed}
+                onSubmit={submitSabotage}
               />
             </>
           )}
