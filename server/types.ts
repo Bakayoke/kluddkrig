@@ -68,6 +68,8 @@ export type RoundState = {
   finals: Record<string, string>
   /** Artists whose drawings got real sabotage (empty in doubleBluff) */
   sabotagedArtistIds: string[]
+  /** Saboteurs plus a few innocents, in shuffled order. Set when voting starts. */
+  voteSuspectIds?: string[]
   guesses: Record<string, string>
   votes: Record<string, string>
   usedPromptHistory: string[]
@@ -136,7 +138,12 @@ export type PublicRound = {
   youCanVote: boolean
   /** Host only: can move on without the missing players */
   canSkip: boolean
+  /** Vote phase: who can be voted for */
   voteCandidateIds: string[]
+  /** Vote phase: the sabotaged pictures, before and after */
+  voteImages: { originalUrl: string; finalUrl: string }[]
+  /** Vote phase: the suspects' own drawings, to compare drawing style */
+  voteSuspects: { id: string; drawingUrl: string }[]
   yourGuess: string | null
   yourVote: string | null
   suspectOptions: SuspectOption[]

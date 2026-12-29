@@ -68,6 +68,8 @@ export type PublicRound = {
   /** Missing when the API is older than this client */
   canSkip?: boolean
   voteCandidateIds?: string[]
+  voteImages?: { originalUrl: string; finalUrl: string }[]
+  voteSuspects?: { id: string; drawingUrl: string }[]
   yourGuess: string | null
   yourVote: string | null
   suspectOptions: SuspectOption[]
