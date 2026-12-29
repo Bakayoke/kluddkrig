@@ -16,6 +16,7 @@ import {
   setPublicLobby,
   setReactionHandler,
   setRoomHandler,
+  skipWaiting,
   startGame,
   submitDrawing,
   submitGuess,
@@ -709,7 +710,12 @@ function RoomView({
           {youPlaying && round.youCanVote && (
             <div className="choice-grid">
               {room.players
-                .filter((p) => p.playing && p.id !== playerId)
+                .filter(
+                  (p) =>
+                    p.playing &&
+                    p.id !== playerId &&
+                    (round.voteCandidateIds?.includes(p.id) ?? true),
+                )
                 .map((p) => (
                   <button
                     key={p.id}
@@ -724,6 +730,12 @@ function RoomView({
           )}
           {youPlaying && round.yourVote && <p className="muted">{ui.youVoted}</p>}
         </section>
+      )}
+
+      {round?.canSkip && (
+        <button type="button" className="btn ghost wide" onClick={() => void skipWaiting()}>
+          {ui.skipWaiting}
+        </button>
       )}
 
       {room.status === 'reveal' && round && (

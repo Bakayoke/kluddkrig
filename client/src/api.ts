@@ -267,6 +267,10 @@ export async function startGame() {
   return ack<OkMaybe>('startGame', {})
 }
 
+export async function skipWaiting() {
+  return ack<OkMaybe>('skipWaiting', {})
+}
+
 export async function submitDrawing(imageDataUrl: string) {
   return ack<OkMaybe>('submitDrawing', { imageDataUrl })
 }
