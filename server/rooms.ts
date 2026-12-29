@@ -37,6 +37,8 @@ export const VOTE_MS = 18_000
 /** Reveal/results still auto-advance so the show keeps moving */
 export const REVEAL_MS = 16_000
 export const RESULTS_MS = 45_000
+/** Innocent players shown next to the saboteur(s) when voting */
+const VOTE_DECOYS = 2
 export const NONE_GUESS = '__none__'
 
 const DISCONNECT_GRACE_MS = 3 * 60_000
@@ -638,6 +640,22 @@ function beginGuess(room: Room) {
   touch(room)
 }
 
+/**
+ * Everyone here changed a picture and drew one of their own. The artist of a sabotaged
+ * picture can't have edited it, so naming them as a suspect would be a wasted option.
+ */
+function pickVoteSuspects(round: RoundState): string[] {
+  const innocents = Object.keys(round.editOf).filter(
+    (id) => !round.saboteurIds.includes(id) && !round.sabotagedArtistIds.includes(id),
+  )
+  return shuffle([...round.saboteurIds, ...shuffle(innocents).slice(0, VOTE_DECOYS)])
+}
+
+/** Rooms saved before suspects existed fall back to everyone who changed a picture. */
+function voteSuspectIds(round: RoundState): string[] {
+  return round.voteSuspectIds ?? Object.keys(round.editOf)
+}
+
 function beginVote(room: Room) {
   if (!room.round) return
   if (room.round.mode === 'doubleBluff') {
@@ -645,6 +663,7 @@ function beginVote(room: Room) {
     return
   }
   room.round.votes = {}
+  room.round.voteSuspectIds = pickVoteSuspects(room.round)
   room.status = 'vote'
   room.phaseEndsAt = 0
   touch(room)
@@ -990,7 +1009,7 @@ export function submitVote(code: string, playerId: string, targetId: string) {
   const player = room.players.find((p) => p.id === playerId)
   if (!player?.playing) return { error: 'Du spelar inte' }
   const target = room.players.find((p) => p.id === targetId && p.playing)
-  if (!target || !room.round.editOf[targetId]) return { error: 'Ogiltig röst' }
+  if (!target || !voteSuspectIds(room.round).includes(targetId)) return { error: 'Ogiltig röst' }
   if (targetId === playerId) return { error: 'Kan inte rösta på dig själv' }
   room.round.votes[playerId] = targetId
   touch(room)
@@ -1172,7 +1191,18 @@ function toPublicRound(room: Room, viewerId: string): PublicRound | null {
       round.mode !== 'doubleBluff' &&
       !round.votes[viewerId],
     canSkip: canSkipWaiting(room, viewerId),
-    voteCandidateIds: room.status === 'vote' ? editors : [],
+    voteCandidateIds: room.status === 'vote' ? voteSuspectIds(round) : [],
+    voteImages:
+      room.status === 'vote'
+        ? round.sabotagedArtistIds.map((id) => ({
+            originalUrl: round.drawings[id]!,
+            finalUrl: round.finals[id]!,
+          }))
+        : [],
+    voteSuspects:
+      room.status === 'vote'
+        ? voteSuspectIds(round).map((id) => ({ id, drawingUrl: round.drawings[id]! }))
+        : [],
     yourGuess: round.guesses[viewerId] ?? null,
     yourVote: round.votes[viewerId] ?? null,
     suspectOptions: room.status === 'guess' || reveal ? suspectOptions : [],

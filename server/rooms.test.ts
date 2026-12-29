@@ -33,7 +33,9 @@ const edit = (room: Room, ids: string[]) => ids.forEach((id) => R.submitSabotage
 const guess = (room: Room, ids: string[]) =>
   ids.forEach((id) => R.submitGuess(room.code, id, Object.keys(room.round!.finals)[0]!))
 const vote = (room: Room, ids: string[]) =>
-  ids.forEach((id) => R.submitVote(room.code, id, ids.find((x) => x !== id)!))
+  ids.forEach((id) =>
+    R.submitVote(room.code, id, room.round!.voteSuspectIds!.find((x) => x !== id)!),
+  )
 
 test('a full game with everyone present reaches results', () => {
   const { room, ids } = started(4)
@@ -176,4 +178,55 @@ test('restoring one room keeps the others and waits for its players', () => {
   const live = R.getRoom(room.code)!
   R.reconnectSocket(live.code, ids[0]!, 'again', undefined)
   assert.equal(status(live), 'draw')
+})
+
+function toVote(count: number, saboteurs: number) {
+  const g = started(count)
+  const round = () => g.room.round!
+  draw(g.room, g.ids)
+  round().mode = saboteurs === 2 ? 'doubleSaboteur' : 'normal'
+  round().saboteurIds = g.ids.slice(0, saboteurs)
+  round().sabotagedArtistIds = round().saboteurIds.map((id) => round().editOf[id]!)
+  edit(g.room, g.ids)
+  guess(g.room, g.ids)
+  assert.equal(status(g.room), 'vote')
+  return g
+}
+
+test('vote suspects: the saboteur and innocents, never the sabotaged artist', () => {
+  for (const [count, expected] of [[3, 2], [4, 3], [8, 3]] as const) {
+    const { room, ids } = toVote(count, 1)
+    const suspects = room.round!.voteSuspectIds!
+    assert.equal(suspects.length, expected)
+    assert.equal(new Set(suspects).size, expected)
+    assert.ok(suspects.includes(ids[0]!))
+    assert.ok(!suspects.includes(room.round!.sabotagedArtistIds[0]!))
+  }
+})
+
+test('vote suspects: both saboteurs and at least one innocent with two saboteurs', () => {
+  for (let i = 0; i < 20; i++) {
+    const { room, ids } = toVote(5, 2)
+    const suspects = room.round!.voteSuspectIds!
+    assert.ok(suspects.includes(ids[0]!) && suspects.includes(ids[1]!))
+    assert.ok(suspects.length >= 3)
+  }
+})
+
+test('voting shows the evidence without naming the saboteur, and only accepts suspects', () => {
+  const { room, ids } = toVote(5, 1)
+  const view = R.toPublicRoom(room, ids[1]!).round!
+  assert.equal(view.voteImages.length, 1)
+  assert.deepEqual(view.voteSuspects.map((s) => s.id), room.round!.voteSuspectIds)
+  assert.ok(view.voteSuspects.every((s) => s.drawingUrl === IMG))
+  assert.deepEqual([view.saboteurIds, view.sabotagedArtistIds, view.gallery], [[], [], []])
+
+  const outsider = ids.find((id) => !room.round!.voteSuspectIds!.includes(id))!
+  const voter = ids.find((id) => id !== outsider)!
+  assert.ok('error' in R.submitVote(room.code, voter, outsider))
+  for (const id of ids) {
+    const target = room.round!.voteSuspectIds!.find((s) => s !== id)!
+    assert.ok(!('error' in R.submitVote(room.code, id, target)))
+  }
+  assert.equal(status(room), 'reveal')
 })

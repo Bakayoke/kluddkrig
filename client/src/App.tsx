@@ -405,6 +405,12 @@ function RoomView({
 
   const youPlaying = room.youPlaying
   const canStart = room.youAreHost && room.playingCount >= room.minPlayers
+  // An older API sends no drawings; fall back to names only.
+  const voteSuspects =
+    round?.voteSuspects ??
+    room.players
+      .filter((p) => p.playing && (round?.voteCandidateIds?.includes(p.id) ?? true))
+      .map((p) => ({ id: p.id, drawingUrl: '' }))
   const highlight = room.highlights[highlightIdx] ?? room.highlights[0]
 
   return (
@@ -706,31 +712,49 @@ function RoomView({
       {room.status === 'vote' && round && (
         <section className="phase">
           <h2>{ui.voteTitle}</h2>
+          {round.voteImages && round.voteImages.length > 0 && (
+            <>
+              <p className="muted">
+                {round.voteImages.length > 1 ? ui.voteHintTwo : ui.voteHint}
+              </p>
+              <div className={`vote-evidence${round.voteImages.length > 1 ? ' two' : ''}`}>
+                {round.voteImages.map((img) => (
+                  <div key={img.originalUrl} className="vote-pair">
+                    <figure>
+                      <figcaption>{ui.original}</figcaption>
+                      <img src={img.originalUrl} alt={ui.original} />
+                    </figure>
+                    <figure className="is-sabotaged">
+                      <figcaption>{ui.sabotaged}</figcaption>
+                      <img src={img.finalUrl} alt={ui.sabotaged} />
+                    </figure>
+                  </div>
+                ))}
+              </div>
+              <h3 className="vote-question">{ui.voteQuestion}</h3>
+            </>
+          )}
+          <div className="vote-suspects">
+            {voteSuspects.map((s) => (
+              <button
+                key={s.id}
+                type="button"
+                className={`suspect-card${round.yourVote === s.id ? ' picked' : ''}`}
+                disabled={!youPlaying || !round.youCanVote || s.id === playerId}
+                onClick={() => void submitVote(s.id)}
+              >
+                {s.drawingUrl && <img src={s.drawingUrl} alt="" />}
+                <span className="suspect-name">
+                  {playerName(room, s.id)}
+                  {s.id === playerId ? ` (${ui.you})` : ''}
+                </span>
+              </button>
+            ))}
+          </div>
           {(tvMode || !round.youCanVote) && (
             <p className="muted">
               {ui.voteWait} ({round.votesCount})
             </p>
-          )}
-          {youPlaying && round.youCanVote && (
-            <div className="choice-grid">
-              {room.players
-                .filter(
-                  (p) =>
-                    p.playing &&
-                    p.id !== playerId &&
-                    (round.voteCandidateIds?.includes(p.id) ?? true),
-                )
-                .map((p) => (
-                  <button
-                    key={p.id}
-                    type="button"
-                    className="btn choice"
-                    onClick={() => void submitVote(p.id)}
-                  >
-                    {p.name}
-                  </button>
-                ))}
-            </div>
           )}
           {youPlaying && round.yourVote && <p className="muted">{ui.youVoted}</p>}
         </section>

@@ -1186,6 +1186,80 @@ body.pad-mode .phase h2 {
   object-fit: contain;
   background: #fff6e8;
 }
+.suspect-name {
+  display: block;
+  padding: 0.35rem 0.25rem;
+  border-top: 3px solid var(--ink);
+  color: var(--ink);
+  font-family: var(--font-display);
+  font-weight: 700;
+  font-size: 0.95rem;
+  overflow-wrap: anywhere;
+}
+.vote-evidence {
+  display: grid;
+  gap: 0.75rem;
+  max-width: 30rem;
+  margin: 0.75rem auto;
+}
+.vote-pair {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.75rem;
+}
+.vote-pair figure {
+  margin: 0;
+  text-align: center;
+}
+.vote-pair figcaption {
+  margin-bottom: 0.25rem;
+  font-family: var(--font-display);
+  font-weight: 700;
+  font-size: 0.9rem;
+}
+.vote-pair img {
+  display: block;
+  width: 100%;
+  aspect-ratio: 1;
+  object-fit: contain;
+  border: 3px solid var(--ink);
+  border-radius: 10px;
+  background: #fff6e8;
+}
+.vote-pair .is-sabotaged img {
+  box-shadow: 0 0 0 3px var(--yellow);
+}
+.vote-question {
+  margin: 1rem 0 0.5rem;
+  text-align: center;
+}
+.vote-suspects {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.6rem;
+}
+.vote-suspects .suspect-card {
+  flex: 0 1 calc((100% - 1.2rem) / 3);
+  max-width: 12rem;
+}
+/* Wide screens (TV): size by height so the suspects' names stay on screen. */
+@media (min-width: 700px) {
+  .vote-evidence {
+    max-width: 52vh;
+    margin: 0.5rem auto;
+  }
+  .vote-evidence.two {
+    grid-template-columns: 1fr 1fr;
+    max-width: 104vh;
+  }
+  .vote-question {
+    margin: 0.5rem 0;
+  }
+  .vote-suspects .suspect-card {
+    max-width: 21vh;
+  }
+}
 .suspect-num {
   position: absolute;
   top: 0.35rem;
