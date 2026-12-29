@@ -271,12 +271,33 @@ export async function skipWaiting() {
   return ack<OkMaybe>('skipWaiting', {})
 }
 
+/**
+ * Send a finished picture. After a connection blip the socket may be offline or not yet
+ * bound to the player, so rejoin and try once more before reporting a failure.
+ */
+async function submitImage(event: string, imageDataUrl: string): Promise<boolean> {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (attempt > 0 || !getSocket().connected) {
+      const bound = await ensureSessionBound(3)
+      if (!bound?.ok) return false
+    }
+    try {
+      const res = await ack<OkMaybe>(event, { imageDataUrl })
+      // On a retry the first try may have arrived even though its answer got lost.
+      if (res.ok || res.error === 'Redan skickat') return true
+    } catch {
+      /* no answer in time */
+    }
+  }
+  return false
+}
+
 export async function submitDrawing(imageDataUrl: string) {
-  return ack<OkMaybe>('submitDrawing', { imageDataUrl })
+  return submitImage('submitDrawing', imageDataUrl)
 }
 
 export async function submitSabotage(imageDataUrl: string) {
-  return ack<OkMaybe>('submitSabotage', { imageDataUrl })
+  return submitImage('submitSabotage', imageDataUrl)
 }
 
 export async function submitGuess(guess: string) {

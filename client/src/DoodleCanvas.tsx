@@ -2,8 +2,11 @@ import { useEffect, useRef, useState } from 'react'
 
 type Props = {
   disabled?: boolean
-  onSubmit: (dataUrl: string) => void
+  /** Resolves to false when the picture could not be sent */
+  onSubmit: (dataUrl: string) => Promise<boolean>
   submitLabel: string
+  sendingLabel: string
+  errorLabel: string
   /** When set, load under drawings (sabotage pass) */
   baseImageUrl?: string | null
   paper?: boolean
@@ -15,6 +18,8 @@ export function DoodleCanvas({
   disabled,
   onSubmit,
   submitLabel,
+  sendingLabel,
+  errorLabel,
   baseImageUrl,
   paper = true,
 }: Props) {
@@ -22,10 +27,12 @@ export function DoodleCanvas({
   const drawing = useRef(false)
   const [color, setColor] = useState(COLORS[0]!)
   const [submitted, setSubmitted] = useState(false)
+  const [failed, setFailed] = useState(false)
   const [ready, setReady] = useState(!baseImageUrl)
 
   useEffect(() => {
     setSubmitted(false)
+    setFailed(false)
     const canvas = canvasRef.current
     if (!canvas) return
     const ctx = canvas.getContext('2d')
@@ -122,11 +129,17 @@ export function DoodleCanvas({
     }
   }
 
-  function submit() {
+  async function submit() {
     const canvas = canvasRef.current
     if (!canvas || submitted || !ready) return
+    drawing.current = false
     setSubmitted(true)
-    onSubmit(canvas.toDataURL('image/png'))
+    setFailed(false)
+    const ok = await onSubmit(canvas.toDataURL('image/png')).catch(() => false)
+    if (ok) return
+    // Keep the picture and let the player try again.
+    setSubmitted(false)
+    setFailed(true)
   }
 
   return (
@@ -163,13 +176,18 @@ export function DoodleCanvas({
           Clear
         </button>
       </div>
+      {failed && (
+        <p className="error" role="alert">
+          {errorLabel}
+        </p>
+      )}
       <button
         type="button"
         className="btn primary wide"
         disabled={disabled || submitted || !ready}
-        onClick={submit}
+        onClick={() => void submit()}
       >
-        {submitLabel}
+        {submitted ? sendingLabel : submitLabel}
       </button>
     </div>
   )
